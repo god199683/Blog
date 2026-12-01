@@ -6,6 +6,7 @@ const ALL_NODE_ID = "all";
 const BLOG_PAGE_SIZE_OPTIONS = Object.freeze([5, 10, 20, 30, 40, 50]);
 const BLOG_DEFAULT_PAGE_SIZE = 5;
 const BLOG_PENDING_FOCUS_KEY = "blog.pendingPostFocus";
+const TREE_STORAGE_PREFIX = "blog.categoryTree.";
 const BLOG_PARAMS = new URLSearchParams(window.location.search);
 const PUBLIC_BLOG_ID = String(BLOG_PARAMS.get("user") || "").trim();
 const INITIAL_BLOG_NODE_ID = String(BLOG_PARAMS.get("node") || ALL_NODE_ID).trim() || ALL_NODE_ID;
@@ -1595,35 +1596,99 @@ function applyBlogSearch(keyword = "") {
   renderPosts(results);
 }
 
+function treeStorageKey() {
+  return `${TREE_STORAGE_PREFIX}posts.${state.id || "guest"}`;
+}
+
+function normalizeStoredTreeData(data = {}) {
+  const rawNodes = Array.isArray(data) ? data : data.nodes;
+  return {
+    nodes: normalizeTree(rawNodes),
+    treeCollapsedIds: Array.isArray(data?.treeCollapsedIds)
+      ? data.treeCollapsedIds.map(String)
+      : Array.isArray(data?.tree_collapsed_ids)
+        ? data.tree_collapsed_ids.map(String)
+        : [],
+    trash: normalizeTrashItems(data?.trash),
+  };
+}
+
+function getStoredTreeData() {
+  try {
+    const raw = localStorage.getItem(treeStorageKey());
+    return normalizeStoredTreeData(raw ? JSON.parse(raw) : {});
+  } catch {
+    return normalizeStoredTreeData({});
+  }
+}
+
+function hasStoredTreeData(data = {}) {
+  return Boolean(data?.nodes?.length || data?.treeCollapsedIds?.length || data?.trash?.length);
+}
+
+function saveTreeDataToLocal(data = {}) {
+  if (!state.id) return;
+  try {
+    localStorage.setItem(treeStorageKey(), JSON.stringify(normalizeStoredTreeData(data)));
+  } catch {
+    // Remote storage remains available when the browser blocks local storage.
+  }
+}
+
 async function loadTree(session) {
-  if (!session?.access_token || !session.user?.id) return [];
-  const rows = await requestRest(
-    `blog_trees?select=tree,tree_collapsed_ids,trash&user_id=eq.${encodeURIComponent(session.user.id)}&limit=1`,
-    session.access_token
-  );
-  const row = Array.isArray(rows) ? rows[0] : null;
-  state.collapsedNodeIds = new Set(Array.isArray(row?.tree_collapsed_ids) ? row.tree_collapsed_ids : []);
-  state.trashItems = normalizeTrashItems(row?.trash);
-  return normalizeTree(row?.tree);
+  const cached = getStoredTreeData();
+  if (!session?.access_token || !session.user?.id) return cached.nodes;
+
+  try {
+    const rows = await requestRest(
+      `blog_trees?select=tree,tree_collapsed_ids,trash&user_id=eq.${encodeURIComponent(session.user.id)}&limit=1`,
+      session.access_token
+    );
+    const row = Array.isArray(rows) ? rows[0] : null;
+    const remote = normalizeStoredTreeData({
+      nodes: row?.tree,
+      treeCollapsedIds: row?.tree_collapsed_ids,
+      trash: row?.trash,
+    });
+    const treeData = hasStoredTreeData(remote) ? remote : cached;
+    state.collapsedNodeIds = new Set(treeData.treeCollapsedIds);
+    state.trashItems = treeData.trash;
+    if (hasStoredTreeData(remote)) saveTreeDataToLocal(remote);
+    return treeData.nodes;
+  } catch {
+    state.collapsedNodeIds = new Set(cached.treeCollapsedIds);
+    state.trashItems = cached.trash;
+    return cached.nodes;
+  }
 }
 
 async function saveTree() {
-  if (!state.session?.access_token || !state.session.user?.id) return;
-
-  await requestRest("blog_trees?on_conflict=user_id", state.session.access_token, {
-    method: "POST",
-    headers: {
-      Prefer: "resolution=merge-duplicates,return=minimal",
-    },
-    body: JSON.stringify({
-      user_id: state.session.user.id,
-      login_id: state.id,
-      tree: state.tree,
-      tree_collapsed_ids: [...state.collapsedNodeIds],
-      trash: state.trashItems,
-      updated_at: new Date().toISOString(),
-    }),
+  saveTreeDataToLocal({
+    nodes: state.tree,
+    treeCollapsedIds: [...state.collapsedNodeIds],
+    trash: state.trashItems,
   });
+  if (!state.session?.access_token || !state.session.user?.id) return false;
+
+  try {
+    await requestRest("blog_trees?on_conflict=user_id", state.session.access_token, {
+      method: "POST",
+      headers: {
+        Prefer: "resolution=merge-duplicates,return=minimal",
+      },
+      body: JSON.stringify({
+        user_id: state.session.user.id,
+        login_id: state.id,
+        tree: state.tree,
+        tree_collapsed_ids: [...state.collapsedNodeIds],
+        trash: state.trashItems,
+        updated_at: new Date().toISOString(),
+      }),
+    });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 async function addCategory() {

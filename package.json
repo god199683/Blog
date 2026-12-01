@@ -1,6 +1,6 @@
 {
   "name": "ciels-blog-desktop",
-  "version": "1.0.30",
+  "version": "1.0.31",
   "description": "ciel's Blog desktop app",
   "main": "desktop/main.js",
   "scripts": {
