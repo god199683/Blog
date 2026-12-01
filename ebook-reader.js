@@ -30,7 +30,7 @@ const state = {
   fontSize: clampFontSize(Number.parseInt(localStorage.getItem(FONT_SIZE_KEY) || "12", 10)),
   pendingLastPage: false,
   pendingPageIndex: null,
-  bookmark: null,
+  bookmarks: [],
   remoteBookmarkSupported: true,
   readerLoaded: false,
   loadedPostBodies: new Set(),
@@ -800,22 +800,21 @@ function readBookmarkCookie() {
       .find((part) => part.startsWith(name));
     if (!raw) return null;
 
-    const bookmark = JSON.parse(decodeURIComponent(raw.slice(name.length)));
-    return bookmark?.folderId && bookmark?.postId ? bookmark : null;
+    return JSON.parse(decodeURIComponent(raw.slice(name.length)));
   } catch {
     return null;
   }
 }
 
-function writeBookmarkCookie(bookmark) {
+function writeBookmarkCookie(bookmarks) {
   try {
     const name = getBookmarkCookieName();
     const sameSite = location.protocol === "https:" ? "; SameSite=Lax; Secure" : "; SameSite=Lax";
-    if (!bookmark) {
+    if (!Array.isArray(bookmarks) || bookmarks.length === 0) {
       document.cookie = `${name}=; Max-Age=0; Path=/${sameSite}`;
       return;
     }
-    const value = encodeURIComponent(JSON.stringify(bookmark));
+    const value = encodeURIComponent(JSON.stringify(bookmarks));
     document.cookie = `${name}=${value}; Max-Age=31536000; Path=/${sameSite}`;
   } catch {
     // Cookie access can also be restricted in some embedded browsers.
@@ -856,21 +855,36 @@ function isBookmarkClearMarker(value) {
   return Boolean(value && typeof value === "object" && value.cleared === true);
 }
 
-function readLocalBookmark() {
+function normalizeBookmarks(value) {
+  let source = value;
+  if (typeof source === "string") {
+    try { source = JSON.parse(source); } catch { return []; }
+  }
+  const items = Array.isArray(source) ? source : Array.isArray(source?.bookmarks) ? source.bookmarks : [source];
+  const unique = new Map();
+  items.map(normalizeBookmark).filter(Boolean).forEach((bookmark) => {
+    const key = `${bookmark.folderId}:${bookmark.postId}:${bookmark.pageIndex}`;
+    const previous = unique.get(key);
+    if (!previous || bookmarkTimestamp(bookmark) >= bookmarkTimestamp(previous)) unique.set(key, bookmark);
+  });
+  return [...unique.values()].sort((a, b) => bookmarkTimestamp(b) - bookmarkTimestamp(a));
+}
+
+function readLocalBookmarks() {
   try {
-    const bookmark = normalizeBookmark(JSON.parse(localStorage.getItem(getBookmarkKey()) || "null"));
-    if (bookmark) return bookmark;
+    const bookmarks = normalizeBookmarks(localStorage.getItem(getBookmarkKey()) || "null");
+    if (bookmarks.length) return bookmarks;
   } catch {
     // Local storage can be blocked or reset in some WebViews; cookie backup keeps the bookmark visible.
   }
-  return normalizeBookmark(readBookmarkCookie());
+  return normalizeBookmarks(readBookmarkCookie());
 }
 
-function writeLocalBookmark(bookmark) {
-  const normalized = normalizeBookmark(bookmark);
-  state.bookmark = normalized;
+function writeLocalBookmarks(bookmarks) {
+  const normalized = normalizeBookmarks(bookmarks);
+  state.bookmarks = normalized;
   try {
-    if (normalized) {
+    if (normalized.length) {
       localStorage.setItem(getBookmarkKey(), JSON.stringify(normalized));
     } else {
       localStorage.removeItem(getBookmarkKey());
@@ -882,39 +896,28 @@ function writeLocalBookmark(bookmark) {
 }
 
 function syncBookmarkFromRemote(remoteBookmark) {
-  const remote = normalizeBookmark(remoteBookmark);
-  const local = readLocalBookmark();
-  if (remote) {
-    const bookmark = local && bookmarkTimestamp(local) > bookmarkTimestamp(remote) ? local : remote;
-    writeLocalBookmark(bookmark);
-    if (bookmark === local && state.remoteBookmarkSupported) saveBookmarkRemote(local).catch(() => {});
+  const local = readLocalBookmarks();
+  if (isBookmarkClearMarker(remoteBookmark)) {
+    writeLocalBookmarks([]);
     return;
   }
-
-  if (isBookmarkClearMarker(remoteBookmark)) {
-    const clearedAt = bookmarkTimestamp(remoteBookmark);
-    if (!local || (clearedAt > 0 && clearedAt >= bookmarkTimestamp(local))) {
-      writeLocalBookmark(null);
-      return;
-    }
-  }
-
-  state.bookmark = local;
-  if (local) writeLocalBookmark(local);
-  if (local && state.remoteBookmarkSupported) {
-    saveBookmarkRemote(local).catch(() => {});
+  const remote = normalizeBookmarks(remoteBookmark);
+  const merged = normalizeBookmarks([...local, ...remote]);
+  writeLocalBookmarks(merged);
+  if (merged.length && state.remoteBookmarkSupported && remote.length < merged.length) {
+    saveBookmarkRemote(merged).catch(() => {});
   }
 }
 
-async function saveBookmarkRemote(bookmark) {
+async function saveBookmarkRemote(bookmarks) {
   if (!state.remoteBookmarkSupported) return false;
   const session = await getFreshSession();
   const userId = session?.user?.id;
   if (!session?.access_token || !userId || !state.id) return false;
 
-  const normalized = normalizeBookmark(bookmark);
+  const normalized = normalizeBookmarks(bookmarks);
   const payload = {
-    ebook_bookmark: normalized || { cleared: true, savedAt: new Date().toISOString() },
+    ebook_bookmark: normalized.length ? { bookmarks: normalized, savedAt: new Date().toISOString() } : { cleared: true, savedAt: new Date().toISOString() },
     updated_at: new Date().toISOString(),
   };
 
@@ -947,9 +950,9 @@ async function saveBookmarkRemote(bookmark) {
   }
 }
 
-async function writeBookmark(bookmark) {
-  const normalized = normalizeBookmark(bookmark);
-  writeLocalBookmark(normalized);
+async function writeBookmarks(bookmarks) {
+  const normalized = normalizeBookmarks(bookmarks);
+  writeLocalBookmarks(normalized);
   await saveBookmarkRemote(normalized);
 }
 
@@ -968,17 +971,17 @@ function isCurrentBookmark() {
   const current = getCurrentBookmark();
   return Boolean(
     current &&
-      state.bookmark &&
-      state.bookmark.folderId === current.folderId &&
-      state.bookmark.postId === current.postId &&
-      Number(state.bookmark.pageIndex || 0) === Number(current.pageIndex || 0)
+      state.bookmarks.some((bookmark) =>
+        bookmark.folderId === current.folderId &&
+        bookmark.postId === current.postId &&
+        Number(bookmark.pageIndex || 0) === Number(current.pageIndex || 0)
+      )
   );
 }
 
 function getPostBookmark(post = {}) {
-  if (!post?.id || !state.bookmark) return null;
-  if (state.bookmark.folderId !== state.activeFolderId) return null;
-  return state.bookmark.postId === post.id ? state.bookmark : null;
+  if (!post?.id) return null;
+  return state.bookmarks.find((bookmark) => bookmark.folderId === state.activeFolderId && bookmark.postId === post.id) || null;
 }
 
 function syncBookmarkButton() {
@@ -996,16 +999,16 @@ function syncBookmarkButton() {
 }
 
 function toggleBookmark() {
+  const current = getCurrentBookmark();
   if (isCurrentBookmark()) {
-    writeBookmark(null);
+    writeBookmarks(state.bookmarks.filter((bookmark) => `${bookmark.folderId}:${bookmark.postId}:${bookmark.pageIndex}` !== `${current.folderId}:${current.postId}:${current.pageIndex}`));
     setMessage("북마크를 해제했습니다.");
     renderPostList();
     syncBookmarkButton();
     return;
   }
-  const current = getCurrentBookmark();
   if (!current) return;
-  writeBookmark(current);
+  writeBookmarks([...state.bookmarks, current]);
   setMessage("북마크를 저장했습니다.");
   renderPostList();
   syncBookmarkButton();
@@ -1432,7 +1435,7 @@ function closeFolderDialog() {
 
 function renderBookmarkManager() {
   if (!els.bookmarkDetails || !els.bookmarkDialogActions) return;
-  const bookmark = state.bookmark;
+  const bookmark = state.bookmarks[0];
   if (!bookmark) {
     els.bookmarkDetails.innerHTML = `<p class="ebook-empty">저장된 북마크가 없습니다.</p>`;
     els.bookmarkDialogActions.hidden = true;
@@ -1469,7 +1472,7 @@ function closeBookmarkManager() {
 }
 
 async function clearManagedBookmark() {
-  writeLocalBookmark(null);
+  writeLocalBookmarks([]);
   renderPostList();
   syncBookmarkButton();
   renderBookmarkManager();
@@ -1482,7 +1485,7 @@ async function clearManagedBookmark() {
 }
 
 function resumeManagedBookmark() {
-  const bookmark = state.bookmark;
+  const bookmark = state.bookmarks[0];
   if (!bookmark) return;
   const postExists = state.posts.some((post) => String(post.id) === String(bookmark.postId));
   if (!postExists || !findNode(state.tree, bookmark.folderId)) {
@@ -1596,27 +1599,27 @@ function scheduleScrollToolbox() {
 }
 
 async function toggleBookmark() {
+  const current = getCurrentBookmark();
   if (isCurrentBookmark()) {
-    writeLocalBookmark(null);
+    writeLocalBookmarks(state.bookmarks.filter((bookmark) => `${bookmark.folderId}:${bookmark.postId}:${bookmark.pageIndex}` !== `${current.folderId}:${current.postId}:${current.pageIndex}`));
     renderPostList();
     syncBookmarkButton();
     setMessage("북마크를 해제했습니다.");
     try {
-      await saveBookmarkRemote(null);
+      await saveBookmarkRemote(state.bookmarks);
     } catch (error) {
       setMessage(error.message || "북마크를 해제하지 못했습니다.");
     }
     return;
   }
 
-  const current = getCurrentBookmark();
   if (!current) return;
-  writeLocalBookmark(current);
+  writeLocalBookmarks([...state.bookmarks, current]);
   renderPostList();
   syncBookmarkButton();
   setMessage("북마크를 저장했습니다.");
   try {
-    await saveBookmarkRemote(current);
+    await saveBookmarkRemote(state.bookmarks);
   } catch (error) {
     setMessage(error.message || "북마크를 저장하지 못했습니다.");
   }
@@ -1759,7 +1762,7 @@ async function init() {
   syncIdentity();
   syncWriteButton();
   syncEditButton();
-  state.bookmark = readLocalBookmark();
+  state.bookmarks = readLocalBookmarks();
   setMessage("글과 폴더를 불러오는 중입니다.");
 
   try {
