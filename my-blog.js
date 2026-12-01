@@ -1727,35 +1727,29 @@ async function saveTree() {
 }
 
 async function addCategory() {
-  const label = await requestTreeName("카테고리 추가", "새 카테고리");
-  if (!label) return;
-
-  const node = createNode("category", label);
+  const node = createNode("category", "새 카테고리");
   state.tree.push(node);
   state.activeNodeId = node.id;
-  await saveTree();
   renderTree();
   renderActivePosts();
+  await renameNode(node.id, { removeOnCancel: true });
 }
 
 async function addFolder(parentId) {
   const found = findNode(state.tree, parentId);
   if (!found) return;
 
-  const label = await requestTreeName("폴더 추가", "새 폴더");
-  if (!label) return;
-
   found.node.children = Array.isArray(found.node.children) ? found.node.children : [];
-  const folder = createNode("folder", label);
+  const folder = createNode("folder", "새 폴더");
   found.node.children.push(folder);
   state.collapsedNodeIds.delete(found.node.id);
   state.activeNodeId = folder.id;
-  await saveTree();
   renderTree();
   renderActivePosts();
+  await renameNode(folder.id, { removeOnCancel: true });
 }
 
-async function renameNode(nodeId) {
+async function renameNode(nodeId, { removeOnCancel = false } = {}) {
   const found = findNode(state.tree, nodeId);
   if (!found) return;
 
@@ -1779,6 +1773,9 @@ async function renameNode(nodeId) {
       found.node.label = next;
       updateCategoryDescendants(found.node);
       await saveTree();
+    } else if (removeOnCancel) {
+      state.tree = removeSelectedNodes(state.tree, new Set([nodeId]));
+      if (state.activeNodeId === nodeId) state.activeNodeId = ALL_NODE_ID;
     }
     renderTree();
     renderActivePosts();
