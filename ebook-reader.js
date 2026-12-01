@@ -898,6 +898,11 @@ function writeLocalBookmarks(bookmarks) {
 function syncBookmarkFromRemote(remoteBookmark) {
   const local = readLocalBookmarks();
   if (isBookmarkClearMarker(remoteBookmark)) {
+    if (local.length) {
+      writeLocalBookmarks(local);
+      if (state.remoteBookmarkSupported) saveBookmarkRemote(local).catch(() => {});
+      return;
+    }
     writeLocalBookmarks([]);
     return;
   }
