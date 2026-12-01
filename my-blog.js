@@ -79,6 +79,12 @@ const els = {
   all: document.querySelector("[data-tree-all]"),
   toolsToggle: document.querySelector("[data-tree-tools-toggle]"),
   tools: document.querySelector("[data-tree-tools]"),
+  treeNameDialog: document.querySelector("[data-tree-name-dialog]"),
+  treeNameForm: document.querySelector("[data-tree-name-form]"),
+  treeNameTitle: document.querySelector("[data-tree-name-title]"),
+  treeNameInput: document.querySelector("[data-tree-name-input]"),
+  treeNameCancel: document.querySelector("[data-tree-name-cancel]"),
+  treeNameConfirm: document.querySelector("[data-tree-name-confirm]"),
   importInput: document.querySelector("[data-file-import]"),
   searchForm: document.querySelector("[data-blog-search-form]"),
   searchInput: document.querySelector("[data-blog-search-input]"),
@@ -927,6 +933,49 @@ function promptName(message, fallback = "") {
   return value ? value.trim().slice(0, 40) : "";
 }
 
+function requestTreeName(title, fallback = "", confirmText = "추가") {
+  if (!els.treeNameDialog || !els.treeNameForm || !els.treeNameInput) {
+    return Promise.resolve(promptName(`${title} 이름을 입력해주세요.`, fallback));
+  }
+
+  if (els.treeNameDialog.open) els.treeNameDialog.close();
+  if (els.treeNameTitle) els.treeNameTitle.textContent = title;
+  if (els.treeNameConfirm) els.treeNameConfirm.textContent = confirmText;
+  els.treeNameInput.value = fallback;
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value = "") => {
+      if (settled) return;
+      settled = true;
+      els.treeNameDialog.removeEventListener("close", onClose);
+      els.treeNameForm.removeEventListener("submit", onSubmit);
+      els.treeNameCancel?.removeEventListener("click", onCancel);
+      resolve(String(value || "").trim().slice(0, 40));
+    };
+    const onClose = () => finish("");
+    const onSubmit = (event) => {
+      event.preventDefault();
+      const value = els.treeNameInput.value;
+      finish(value);
+      els.treeNameDialog.close();
+    };
+    const onCancel = () => {
+      finish("");
+      els.treeNameDialog.close();
+    };
+
+    els.treeNameDialog.addEventListener("close", onClose);
+    els.treeNameForm.addEventListener("submit", onSubmit);
+    els.treeNameCancel?.addEventListener("click", onCancel);
+    els.treeNameDialog.showModal();
+    requestAnimationFrame(() => {
+      els.treeNameInput.focus();
+      els.treeNameInput.select();
+    });
+  });
+}
+
 function updateCategoryDescendants(node) {
   if (node.type !== "category") return;
   node.filterCategory = node.label;
@@ -1692,7 +1741,7 @@ async function saveTree() {
 }
 
 async function addCategory() {
-  const label = promptName("추가할 카테고리 이름을 입력해주세요.", "새 카테고리");
+  const label = await requestTreeName("카테고리 추가", "새 카테고리");
   if (!label) return;
 
   const node = createNode("category", label);
@@ -1707,7 +1756,7 @@ async function addFolder(parentId) {
   const found = findNode(state.tree, parentId);
   if (!found) return;
 
-  const label = promptName("추가할 폴더 이름을 입력해주세요.", "새 폴더");
+  const label = await requestTreeName("폴더 추가", "새 폴더");
   if (!label) return;
 
   found.node.children = Array.isArray(found.node.children) ? found.node.children : [];
