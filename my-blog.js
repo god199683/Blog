@@ -115,6 +115,7 @@ const els = {
 };
 
 let importLocationResolver = null;
+let treeNameResolver = null;
 const listToggle = document.querySelector("[data-list-toggle]");
 const blogBoard = document.querySelector("[data-blog-board]");
 const sidebarToggle = document.querySelector("[data-sidebar-toggle]");
@@ -938,42 +939,27 @@ function requestTreeName(title, fallback = "", confirmText = "추가") {
     return Promise.resolve(promptName(`${title} 이름을 입력해주세요.`, fallback));
   }
 
-  if (els.treeNameDialog.open) els.treeNameDialog.close();
+  closeTreeNameDialog("");
   if (els.treeNameTitle) els.treeNameTitle.textContent = title;
   if (els.treeNameConfirm) els.treeNameConfirm.textContent = confirmText;
   els.treeNameInput.value = fallback;
 
   return new Promise((resolve) => {
-    let settled = false;
-    const finish = (value = "") => {
-      if (settled) return;
-      settled = true;
-      els.treeNameDialog.removeEventListener("close", onClose);
-      els.treeNameForm.removeEventListener("submit", onSubmit);
-      els.treeNameCancel?.removeEventListener("click", onCancel);
-      resolve(String(value || "").trim().slice(0, 40));
-    };
-    const onClose = () => finish("");
-    const onSubmit = (event) => {
-      event.preventDefault();
-      const value = els.treeNameInput.value;
-      finish(value);
-      els.treeNameDialog.close();
-    };
-    const onCancel = () => {
-      finish("");
-      els.treeNameDialog.close();
-    };
-
-    els.treeNameDialog.addEventListener("close", onClose);
-    els.treeNameForm.addEventListener("submit", onSubmit);
-    els.treeNameCancel?.addEventListener("click", onCancel);
-    els.treeNameDialog.showModal();
+    treeNameResolver = resolve;
+    els.treeNameDialog.hidden = false;
     requestAnimationFrame(() => {
       els.treeNameInput.focus();
       els.treeNameInput.select();
     });
   });
+}
+
+function closeTreeNameDialog(value = "") {
+  if (!els.treeNameDialog) return;
+  els.treeNameDialog.hidden = true;
+  const resolve = treeNameResolver;
+  treeNameResolver = null;
+  resolve?.(String(value || "").trim().slice(0, 40));
 }
 
 function updateCategoryDescendants(node) {
@@ -2877,6 +2863,13 @@ els.tools?.addEventListener("click", async (event) => {
 
 });
 
+els.treeNameForm?.addEventListener("submit", (event) => {
+  event.preventDefault();
+  closeTreeNameDialog(els.treeNameInput?.value || "");
+});
+
+els.treeNameCancel?.addEventListener("click", () => closeTreeNameDialog(""));
+
 els.importInput?.addEventListener("change", async (event) => {
   const files = event.target.files ? [...event.target.files] : [];
   event.target.value = "";
@@ -2968,6 +2961,11 @@ els.tree?.addEventListener("click", async (event) => {
 });
 
 document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && els.treeNameDialog && !els.treeNameDialog.hidden) {
+    event.preventDefault();
+    closeTreeNameDialog("");
+    return;
+  }
   if (event.key === "Escape" && els.importLocationDialog && !els.importLocationDialog.hidden) {
     closeImportLocationDialog(null);
   }

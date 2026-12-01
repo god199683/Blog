@@ -74,8 +74,8 @@
               multiple
             >
           </div>
-          <dialog class="blog-name-dialog" data-tree-name-dialog aria-labelledby="tree-name-dialog-title">
-            <form method="dialog" data-tree-name-form>
+          <div class="blog-name-dialog" data-tree-name-dialog aria-labelledby="tree-name-dialog-title" aria-modal="true" role="dialog" hidden>
+            <form data-tree-name-form>
               <h2 id="tree-name-dialog-title" data-tree-name-title>카테고리 추가</h2>
               <input type="text" maxlength="40" data-tree-name-input aria-label="이름" autocomplete="off">
               <div class="blog-name-dialog-actions">
@@ -83,7 +83,7 @@
                 <button type="submit" data-tree-name-confirm>추가</button>
               </div>
             </form>
-          </dialog>
+          </div>
           <section class="naver-side-widget" aria-labelledby="blog-search-title">
             <h2 id="blog-search-title">블로그 검색</h2>
             <form class="blog-search-form" data-blog-search-form>
