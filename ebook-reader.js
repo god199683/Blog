@@ -6,6 +6,7 @@ const FONT_SIZE_KEY = "blog.ebookFontSize";
 const EDITOR_DRAFT_PREFIX = "blog.editorDraft.posts.";
 const BOOKMARK_KEY_PREFIX = "blog.ebookBookmark.";
 const BOOKMARK_COOKIE_PREFIX = "blog_ebook_bookmark_";
+const TREE_STORAGE_PREFIX = "blog.categoryTree.";
 const SIDEBAR_COLLAPSED_KEY = "blog.ebookSidebarCollapsed";
 const OPACITY_KEY = "blog.ebookToolbarOpacity";
 const SWIPE_MIN_DISTANCE = 48;
@@ -395,6 +396,32 @@ function normalizeTreeNode(node = {}) {
   };
 }
 
+function getReaderTreeStorageKey() {
+  return `${TREE_STORAGE_PREFIX}posts.${state.id || "guest"}`;
+}
+
+function getCachedReaderTree() {
+  try {
+    const cached = JSON.parse(localStorage.getItem(getReaderTreeStorageKey()) || "null");
+    const nodes = Array.isArray(cached) ? cached : cached?.nodes;
+    return Array.isArray(nodes) ? nodes.map(normalizeTreeNode) : [];
+  } catch {
+    return [];
+  }
+}
+
+function cacheReaderTree(tree = []) {
+  if (!state.id || !Array.isArray(tree) || tree.length === 0) return;
+  try {
+    localStorage.setItem(
+      getReaderTreeStorageKey(),
+      JSON.stringify({ nodes: tree, savedAt: new Date().toISOString() })
+    );
+  } catch {
+    // The remote tree remains the primary copy when local storage is unavailable.
+  }
+}
+
 function normalizePost(post = {}) {
   return {
     id: String(post.id || ""),
@@ -685,7 +712,10 @@ async function loadTreeAndPosts(session) {
   ]);
   const treeRow = Array.isArray(treeRows) ? treeRows[0] : null;
   const trashIds = normalizeTrashPostIds(treeRow?.trash);
-  state.tree = Array.isArray(treeRow?.tree) ? treeRow.tree.map(normalizeTreeNode) : [];
+  const remoteTree = Array.isArray(treeRow?.tree) ? treeRow.tree.map(normalizeTreeNode) : [];
+  const cachedTree = getCachedReaderTree();
+  state.tree = remoteTree.length > 0 ? remoteTree : cachedTree;
+  if (remoteTree.length > 0) cacheReaderTree(remoteTree);
   syncBookmarkFromRemote(treeRow?.ebook_bookmark);
   const storedPosts = (Array.isArray(postRows) ? postRows : [])
     .map(normalizePost)
@@ -806,8 +836,24 @@ function normalizeBookmark(value) {
     folderId: String(bookmark.folderId),
     postId: String(bookmark.postId),
     pageIndex: Math.max(0, Number.parseInt(bookmark.pageIndex || 0, 10) || 0),
-    savedAt: bookmark.savedAt || new Date().toISOString(),
+    savedAt: typeof bookmark.savedAt === "string" ? bookmark.savedAt : "",
   };
+}
+
+function bookmarkTimestamp(bookmark) {
+  const timestamp = Date.parse(String(bookmark?.savedAt || ""));
+  return Number.isFinite(timestamp) ? timestamp : 0;
+}
+
+function isBookmarkClearMarker(value) {
+  if (typeof value === "string") {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return false;
+    }
+  }
+  return Boolean(value && typeof value === "object" && value.cleared === true);
 }
 
 function readLocalBookmark() {
@@ -836,19 +882,26 @@ function writeLocalBookmark(bookmark) {
 }
 
 function syncBookmarkFromRemote(remoteBookmark) {
-  if (remoteBookmark !== undefined && remoteBookmark !== null) {
-    const remote = normalizeBookmark(remoteBookmark);
-    state.bookmark = remote;
-    writeLocalBookmark(remote);
+  const remote = normalizeBookmark(remoteBookmark);
+  const local = readLocalBookmark();
+  if (remote) {
+    const bookmark = local && bookmarkTimestamp(local) > bookmarkTimestamp(remote) ? local : remote;
+    writeLocalBookmark(bookmark);
+    if (bookmark === local && state.remoteBookmarkSupported) saveBookmarkRemote(local).catch(() => {});
     return;
   }
 
-  const remote = normalizeBookmark(remoteBookmark);
-  const local = readLocalBookmark();
-  const bookmark = remote || local;
-  state.bookmark = bookmark;
-  if (bookmark) writeLocalBookmark(bookmark);
-  if (!remote && local && state.remoteBookmarkSupported) {
+  if (isBookmarkClearMarker(remoteBookmark)) {
+    const clearedAt = bookmarkTimestamp(remoteBookmark);
+    if (!local || (clearedAt > 0 && clearedAt >= bookmarkTimestamp(local))) {
+      writeLocalBookmark(null);
+      return;
+    }
+  }
+
+  state.bookmark = local;
+  if (local) writeLocalBookmark(local);
+  if (local && state.remoteBookmarkSupported) {
     saveBookmarkRemote(local).catch(() => {});
   }
 }
