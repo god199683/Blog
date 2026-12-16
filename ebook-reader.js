@@ -1561,6 +1561,37 @@ function renderSearchResults() {
     : `<p class="ebook-empty">선택한 폴더의 글에서 검색 결과를 찾지 못했습니다.</p>`;
 }
 
+function moveToSearchMatch(query = "") {
+  const needle = String(query || "").trim().toLocaleLowerCase();
+  if (!needle || !els.content || !state.pageStep) return;
+
+  const walker = document.createTreeWalker(els.content, NodeFilter.SHOW_TEXT);
+  let node;
+  while ((node = walker.nextNode())) {
+    const text = String(node.nodeValue || "");
+    const index = text.toLocaleLowerCase().indexOf(needle);
+    if (index < 0) continue;
+
+    const range = document.createRange();
+    range.setStart(node, index);
+    range.setEnd(node, index + needle.length);
+    const rect = range.getBoundingClientRect();
+    const contentRect = els.content.getBoundingClientRect();
+    const page = Math.floor((rect.left - contentRect.left + 2) / state.pageStep);
+    state.pageIndex = Math.min(Math.max(page, 0), state.pageCount - 1);
+    applyCurrentPage();
+    return;
+  }
+}
+
+function selectSearchResult(postIndex, query) {
+  selectPost(postIndex);
+  closeSearchDialog();
+  window.requestAnimationFrame(() => {
+    window.requestAnimationFrame(() => moveToSearchMatch(query));
+  });
+}
+
 function openSearchDialog() {
   if (!els.searchDialog || !state.activeFolderId || state.activePosts.length === 0) return;
   if (typeof els.searchDialog.showModal === "function") {
@@ -1687,8 +1718,7 @@ function bindEvents() {
   els.searchResults?.addEventListener("click", (event) => {
     const result = event.target.closest("[data-ebook-search-result]");
     if (!result) return;
-    selectPost(Number(result.dataset.ebookSearchResult) || 0);
-    closeSearchDialog();
+    selectSearchResult(Number(result.dataset.ebookSearchResult) || 0, els.searchQuery?.value || "");
   });
   els.folderSelect?.addEventListener("change", (event) => selectFolder(event.target.value));
   els.folderList?.addEventListener("click", (event) => {
