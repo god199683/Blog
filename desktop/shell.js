@@ -263,6 +263,7 @@
       button.classList.remove("is-drop-target");
     });
     tabList.append(button);
+    if (activateTab) loadTab(tab);
     panelHost.append(panel);
     tabs.push(tab);
     if (activateTab) activate(id);
