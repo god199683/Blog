@@ -210,10 +210,10 @@ function startAutomaticUpdates() {
   if (updateCheckStarted || !app.isPackaged) return;
   updateCheckStarted = true;
   autoUpdater.autoDownload = true;
-  // A per-user NSIS install can be replaced silently on the next launch.
-  // This keeps update installers out of the user's way while they are working.
-  autoUpdater.autoInstallEvent = "onNextLaunch";
-  autoUpdater.autoRunAppAfterInstall = true;
+  // Never let a downloaded update close a running writing or reading session.
+  // Installation is deferred until a deliberate app update action is added.
+  autoUpdater.autoInstallOnAppQuit = false;
+  autoUpdater.autoRunAppAfterInstall = false;
   autoUpdater.on("error", (error) => {
     // Update checks must never delay or prevent ordinary app startup.
     console.warn("Automatic update check failed:", error?.message || error);
