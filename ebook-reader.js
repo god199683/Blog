@@ -1390,13 +1390,16 @@ function restoreReaderLocationFromUrl() {
   const urlFolderId = params.get("node") || params.get("folder") || "";
   const urlPostId = params.get("post") || "";
   const savedLocation = readReaderLocation();
-  const location = urlPostId
+  // Desktop tabs keep their first loaded URL. Prefer the location saved by
+  // the reader itself so closing the app restores the final page, not that
+  // original first page.
+  const location = savedLocation || (urlPostId
     ? {
         folderId: urlFolderId,
         postId: urlPostId,
         pageIndex: Math.max(0, Number.parseInt(params.get("page") || "", 10) - 1),
       }
-    : savedLocation;
+    : null);
   const folderId = location?.folderId || "";
   if (!folderId || !state.folders.some((folder) => folder.id === folderId)) return false;
 
