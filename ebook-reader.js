@@ -9,6 +9,7 @@ const BOOKMARK_COOKIE_PREFIX = "blog_ebook_bookmark_";
 const TREE_STORAGE_PREFIX = "blog.categoryTree.";
 const SIDEBAR_COLLAPSED_KEY = "blog.ebookSidebarCollapsed";
 const OPACITY_KEY = "blog.ebookToolbarOpacity";
+const READER_LOCATION_KEY_PREFIX = "blog.ebookLocation.";
 const SWIPE_MIN_DISTANCE = 48;
 const SWIPE_DOMINANCE_RATIO = 1.25;
 
@@ -30,6 +31,7 @@ const state = {
   fontSize: clampFontSize(Number.parseInt(localStorage.getItem(FONT_SIZE_KEY) || "12", 10)),
   pendingLastPage: false,
   pendingPageIndex: null,
+  pendingSearchQuery: "",
   bookmarks: [],
   remoteBookmarkSupported: true,
   readerLoaded: false,
@@ -617,6 +619,41 @@ function getEbookReturnHref() {
   return `./ebook-reader.html${query ? `?${query}` : ""}`;
 }
 
+function getReaderLocationStorageKey() {
+  return `${READER_LOCATION_KEY_PREFIX}${state.id || "guest"}`;
+}
+
+function saveReaderLocation() {
+  const post = state.activePosts[state.postIndex] || null;
+  if (!state.id || !state.activeFolderId || !post?.id) return;
+  try {
+    localStorage.setItem(
+      getReaderLocationStorageKey(),
+      JSON.stringify({
+        folderId: state.activeFolderId,
+        postId: post.id,
+        pageIndex: Math.max(0, state.pageIndex),
+      })
+    );
+  } catch {
+    // Reading can continue when browser storage is unavailable.
+  }
+}
+
+function readReaderLocation() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(getReaderLocationStorageKey()) || "null");
+    if (!saved?.folderId || !saved?.postId) return null;
+    return {
+      folderId: String(saved.folderId),
+      postId: String(saved.postId),
+      pageIndex: Math.max(0, Number.parseInt(saved.pageIndex, 10) || 0),
+    };
+  } catch {
+    return null;
+  }
+}
+
 function syncReaderLocationUrl() {
   if (!state.readerLoaded) return;
   const url = new URL(window.location.href);
@@ -631,6 +668,7 @@ function syncReaderLocationUrl() {
     url.searchParams.set("page", String(Math.max(1, state.pageIndex + 1)));
   }
   history.replaceState(null, "", url);
+  saveReaderLocation();
 }
 
 function getWriteEditorHref() {
@@ -1168,6 +1206,13 @@ function updatePagination() {
     const progress = previousPageIndex / Math.max(1, previousPageCount - 1);
     state.pageIndex = Math.round(progress * Math.max(0, state.pageCount - 1));
   }
+  if (state.pendingSearchQuery) {
+    const searchPage = findSearchMatchPage(state.pendingSearchQuery);
+    state.pendingSearchQuery = "";
+    if (Number.isFinite(searchPage)) {
+      state.pageIndex = Math.min(Math.max(searchPage, 0), state.pageCount - 1);
+    }
+  }
   applyCurrentPage();
 }
 
@@ -1300,9 +1345,6 @@ async function selectFolder(folderId, options = {}) {
   renderFolders();
   renderPostList();
   renderCurrentPost();
-  const url = new URL(window.location.href);
-  url.searchParams.set("node", folderId);
-  history.replaceState(null, "", url);
   if (options.closeDialog !== false) closeFolderDialog();
 
   const missingBodies = state.activePosts.some((post) => !post.is_draft && !state.loadedPostBodies.has(post.id));
@@ -1342,14 +1384,22 @@ function selectPost(index, options = {}) {
 
 function restoreReaderLocationFromUrl() {
   const params = new URLSearchParams(window.location.search);
-  const folderId = params.get("node") || params.get("folder") || "";
+  const urlFolderId = params.get("node") || params.get("folder") || "";
+  const urlPostId = params.get("post") || "";
+  const savedLocation = readReaderLocation();
+  const location = urlPostId
+    ? {
+        folderId: urlFolderId,
+        postId: urlPostId,
+        pageIndex: Math.max(0, Number.parseInt(params.get("page") || "", 10) - 1),
+      }
+    : savedLocation;
+  const folderId = location?.folderId || "";
   if (!folderId || !state.folders.some((folder) => folder.id === folderId)) return false;
 
-  const postId = params.get("post") || "";
-  const pageNumber = Number.parseInt(params.get("page") || "", 10);
   selectFolder(folderId, {
-    postId,
-    pageIndex: Number.isFinite(pageNumber) && pageNumber > 0 ? pageNumber - 1 : undefined,
+    postId: location.postId,
+    pageIndex: location.pageIndex,
     closeDialog: false,
   });
   return true;
@@ -1561,9 +1611,9 @@ function renderSearchResults() {
     : `<p class="ebook-empty">선택한 폴더의 글에서 검색 결과를 찾지 못했습니다.</p>`;
 }
 
-function moveToSearchMatch(query = "") {
+function findSearchMatchPage(query = "") {
   const needle = String(query || "").trim().toLocaleLowerCase();
-  if (!needle || !els.content || !state.pageStep) return;
+  if (!needle || !els.content || !state.pageStep) return null;
 
   const walker = document.createTreeWalker(els.content, NodeFilter.SHOW_TEXT);
   let node;
@@ -1577,19 +1627,15 @@ function moveToSearchMatch(query = "") {
     range.setEnd(node, index + needle.length);
     const rect = range.getBoundingClientRect();
     const contentRect = els.content.getBoundingClientRect();
-    const page = Math.floor((rect.left - contentRect.left + 2) / state.pageStep);
-    state.pageIndex = Math.min(Math.max(page, 0), state.pageCount - 1);
-    applyCurrentPage();
-    return;
+    return Math.floor((rect.left - contentRect.left + 2) / state.pageStep);
   }
+  return null;
 }
 
 function selectSearchResult(postIndex, query) {
+  state.pendingSearchQuery = String(query || "").trim();
   selectPost(postIndex);
   closeSearchDialog();
-  window.requestAnimationFrame(() => {
-    window.requestAnimationFrame(() => moveToSearchMatch(query));
-  });
 }
 
 function openSearchDialog() {
