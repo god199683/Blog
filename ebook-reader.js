@@ -32,6 +32,7 @@ const state = {
   pendingLastPage: false,
   pendingPageIndex: null,
   pendingSearchQuery: "",
+  pendingSearchOccurrence: 0,
   bookmarks: [],
   remoteBookmarkSupported: true,
   readerLoaded: false,
@@ -1206,9 +1207,11 @@ function updatePagination() {
     const progress = previousPageIndex / Math.max(1, previousPageCount - 1);
     state.pageIndex = Math.round(progress * Math.max(0, state.pageCount - 1));
   }
-  if (state.pendingSearchQuery) {
-    const searchPage = findSearchMatchPage(state.pendingSearchQuery);
+  const activePost = state.activePosts[state.postIndex];
+  if (state.pendingSearchQuery && (activePost?.is_draft || state.loadedPostBodies.has(activePost?.id))) {
+    const searchPage = findSearchMatchPage(state.pendingSearchQuery, state.pendingSearchOccurrence);
     state.pendingSearchQuery = "";
+    state.pendingSearchOccurrence = 0;
     if (Number.isFinite(searchPage)) {
       state.pageIndex = Math.min(Math.max(searchPage, 0), state.pageCount - 1);
     }
@@ -1590,50 +1593,67 @@ function renderSearchResults() {
   }
 
   const normalizedQuery = query.toLocaleLowerCase();
-  const results = state.activePosts
-    .map((post, index) => {
+  const results = state.activePosts.flatMap((post, index) => {
       const searchText = getEbookSearchText(post);
-      const matchIndex = searchText.normalizedText.indexOf(normalizedQuery);
-      return matchIndex < 0 ? null : { post, index, text: searchText.text, matchIndex };
+      const matches = [];
+      let fromIndex = 0;
+      let occurrence = 0;
+      while (fromIndex <= searchText.normalizedText.length) {
+        const matchIndex = searchText.normalizedText.indexOf(normalizedQuery, fromIndex);
+        if (matchIndex < 0) break;
+        matches.push({ post, index, text: searchText.text, matchIndex, occurrence });
+        occurrence += 1;
+        fromIndex = matchIndex + Math.max(normalizedQuery.length, 1);
+      }
+      return matches;
     })
-    .filter(Boolean);
 
-  els.searchState.textContent = `${results.length}개의 글에서 찾았습니다.`;
+  els.searchState.textContent = `${results.length}곳에서 찾았습니다.`;
   els.searchResults.innerHTML = results.length
     ? results
-        .map(({ post, index, text, matchIndex }) => {
+        .map(({ post, index, text, matchIndex, occurrence }) => {
           const start = Math.max(0, matchIndex - 46);
           const end = Math.min(text.length, matchIndex + query.length + 72);
           const excerpt = `${start > 0 ? "..." : ""}${text.slice(start, end)}${end < text.length ? "..." : ""}`;
-          return `<button type="button" data-ebook-search-result="${index}"><strong>${escapeHtml(post.title)}</strong><span>${escapeHtml(excerpt)}</span></button>`;
+          return `<button type="button" data-ebook-search-result="${index}" data-ebook-search-occurrence="${occurrence}"><strong>${escapeHtml(post.title)} · ${occurrence + 1}번째</strong><span>${escapeHtml(excerpt)}</span></button>`;
         })
         .join("")
     : `<p class="ebook-empty">선택한 폴더의 글에서 검색 결과를 찾지 못했습니다.</p>`;
 }
 
-function findSearchMatchPage(query = "") {
+function findSearchMatchPage(query = "", occurrence = 0) {
   const needle = String(query || "").trim().toLocaleLowerCase();
   if (!needle || !els.content || !state.pageStep) return null;
 
   const walker = document.createTreeWalker(els.content, NodeFilter.SHOW_TEXT);
+  let remaining = Math.max(0, Number.parseInt(occurrence, 10) || 0);
   let node;
   while ((node = walker.nextNode())) {
     const text = String(node.nodeValue || "");
-    const index = text.toLocaleLowerCase().indexOf(needle);
-    if (index < 0) continue;
-
-    const range = document.createRange();
-    range.setStart(node, index);
-    range.setEnd(node, index + needle.length);
-    const rect = range.getBoundingClientRect();
-    const contentRect = els.content.getBoundingClientRect();
-    return Math.floor((rect.left - contentRect.left + 2) / state.pageStep);
+    const normalizedText = text.toLocaleLowerCase();
+    let fromIndex = 0;
+    while (fromIndex <= normalizedText.length) {
+      const index = normalizedText.indexOf(needle, fromIndex);
+      if (index < 0) break;
+      if (remaining > 0) {
+        remaining -= 1;
+        fromIndex = index + needle.length;
+        continue;
+      }
+      const range = document.createRange();
+      range.setStart(node, index);
+      range.setEnd(node, index + needle.length);
+      const rect = range.getBoundingClientRect();
+      const contentRect = els.content.getBoundingClientRect();
+      return Math.floor((rect.left - contentRect.left + 2) / state.pageStep);
+    }
   }
   return null;
 }
 
-function selectSearchResult(postIndex, query) {
+function selectSearchResult(postIndex, query, occurrence = 0) {
   state.pendingSearchQuery = String(query || "").trim();
+  state.pendingSearchOccurrence = Math.max(0, Number.parseInt(occurrence, 10) || 0);
   selectPost(postIndex);
   closeSearchDialog();
 }
@@ -1764,7 +1784,11 @@ function bindEvents() {
   els.searchResults?.addEventListener("click", (event) => {
     const result = event.target.closest("[data-ebook-search-result]");
     if (!result) return;
-    selectSearchResult(Number(result.dataset.ebookSearchResult) || 0, els.searchQuery?.value || "");
+    selectSearchResult(
+      Number(result.dataset.ebookSearchResult) || 0,
+      els.searchQuery?.value || "",
+      Number(result.dataset.ebookSearchOccurrence) || 0
+    );
   });
   els.folderSelect?.addEventListener("change", (event) => selectFolder(event.target.value));
   els.folderList?.addEventListener("click", (event) => {
