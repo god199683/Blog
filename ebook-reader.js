@@ -706,7 +706,7 @@ function syncEditButton() {
 
 function syncSearchButton() {
   if (!els.search) return;
-  els.search.disabled = !state.activeFolderId || state.activePosts.length === 0;
+  els.search.disabled = !state.activeFolderId || getSearchPosts().length === 0;
 }
 
 function collectFolderOptions() {
@@ -1575,6 +1575,13 @@ function warmEbookSearchIndex(posts = state.activePosts) {
   searchIndexWarmGeneration += 1;
 }
 
+function getSearchPosts() {
+  if (!state.activeFolderId) return [];
+  // Reading order can be intentionally limited to direct children, but a
+  // folder search should always cover every post below the selected folder.
+  return getFolderSubtreePosts(state.activeFolderId);
+}
+
 function scheduleSearchResults() {
   window.clearTimeout(searchRenderTimer);
   const query = String(els.searchQuery?.value || "").trim();
@@ -1596,7 +1603,7 @@ function renderSearchResults() {
   }
 
   const normalizedQuery = query.toLocaleLowerCase();
-  const results = state.activePosts.flatMap((post, index) => {
+  const results = getSearchPosts().flatMap((post) => {
       const searchText = getEbookSearchText(post);
       const matches = [];
       let fromIndex = 0;
@@ -1604,21 +1611,21 @@ function renderSearchResults() {
       while (fromIndex <= searchText.normalizedText.length) {
         const matchIndex = searchText.normalizedText.indexOf(normalizedQuery, fromIndex);
         if (matchIndex < 0) break;
-        matches.push({ post, index, text: searchText.text, matchIndex, occurrence });
+        matches.push({ post, text: searchText.text, matchIndex, occurrence });
         occurrence += 1;
         fromIndex = matchIndex + Math.max(normalizedQuery.length, 1);
       }
       return matches;
     })
 
-  els.searchState.textContent = `${results.length}곳에서 찾았습니다.`;
+  els.searchState.textContent = `선택한 폴더 전체에서 ${results.length}곳을 찾았습니다.`;
   els.searchResults.innerHTML = results.length
     ? results
-        .map(({ post, index, text, matchIndex, occurrence }) => {
+        .map(({ post, text, matchIndex, occurrence }) => {
           const start = Math.max(0, matchIndex - 46);
           const end = Math.min(text.length, matchIndex + query.length + 72);
           const excerpt = `${start > 0 ? "..." : ""}${text.slice(start, end)}${end < text.length ? "..." : ""}`;
-          return `<button type="button" data-ebook-search-result="${index}" data-ebook-search-occurrence="${occurrence}"><strong>${escapeHtml(post.title)} · ${occurrence + 1}번째</strong><span>${escapeHtml(excerpt)}</span></button>`;
+          return `<button type="button" data-ebook-search-post="${escapeHtml(post.id)}" data-ebook-search-folder="${escapeHtml(post.folder_id)}" data-ebook-search-occurrence="${occurrence}"><strong>${escapeHtml(post.title)} · ${occurrence + 1}번째</strong><span>${escapeHtml(excerpt)}</span></button>`;
         })
         .join("")
     : `<p class="ebook-empty">선택한 폴더의 글에서 검색 결과를 찾지 못했습니다.</p>`;
@@ -1654,15 +1661,20 @@ function findSearchMatchPage(query = "", occurrence = 0) {
   return null;
 }
 
-function selectSearchResult(postIndex, query, occurrence = 0) {
+function selectSearchResult(postId, folderId, query, occurrence = 0) {
   state.pendingSearchQuery = String(query || "").trim();
   state.pendingSearchOccurrence = Math.max(0, Number.parseInt(occurrence, 10) || 0);
-  selectPost(postIndex);
+  const postIndex = state.activePosts.findIndex((post) => String(post.id) === String(postId));
+  if (postIndex >= 0) {
+    selectPost(postIndex);
+  } else {
+    selectFolder(folderId, { postId, closeDialog: false });
+  }
   closeSearchDialog();
 }
 
 function openSearchDialog() {
-  if (!els.searchDialog || !state.activeFolderId || state.activePosts.length === 0) return;
+  if (!els.searchDialog || !state.activeFolderId || getSearchPosts().length === 0) return;
   if (typeof els.searchDialog.showModal === "function") {
     if (!els.searchDialog.open) els.searchDialog.showModal();
   } else {
@@ -1785,10 +1797,11 @@ function bindEvents() {
     if (event.key === "Enter") event.preventDefault();
   });
   els.searchResults?.addEventListener("click", (event) => {
-    const result = event.target.closest("[data-ebook-search-result]");
+    const result = event.target.closest("[data-ebook-search-post]");
     if (!result) return;
     selectSearchResult(
-      Number(result.dataset.ebookSearchResult) || 0,
+      result.dataset.ebookSearchPost || "",
+      result.dataset.ebookSearchFolder || "",
       els.searchQuery?.value || "",
       Number(result.dataset.ebookSearchOccurrence) || 0
     );
