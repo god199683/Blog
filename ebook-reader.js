@@ -785,6 +785,9 @@ async function loadPostBodies(posts = []) {
     if (!bodies.has(post.id)) return;
     post.body = bodies.get(post.id);
     state.loadedPostBodies.add(post.id);
+    // A post can have been searched while its list payload still had no body.
+    // Rebuild its text index from the fetched body on the next search.
+    ebookSearchTextCache.delete(post);
   });
 }
 
